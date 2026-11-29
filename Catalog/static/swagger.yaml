@@ -1,0 +1,209 @@
+openapi: 3.0.3
+info:
+  title: Мой Flask API
+  description: |
+    API для управления продуктами.
+
+    **Важно:** перед использованием страницы `/docs` убедитесь, что:
+    - у вас создана папка `static/` рядом с `main.py`;
+    - в ней лежит этот файл (`swagger.yaml`);
+  version: "1.0.0"
+
+servers:
+  - url: http://127.0.0.1:5001
+    description: Локальный сервер разработки
+
+tags:
+  - name: System
+    description: Служебные эндпоинты
+  - name: Products
+    description: Работа с продуктами
+  - name: Sale
+    description: Учёт продаж
+
+paths:
+  /:
+    get:
+      tags: [System]
+      summary: Приветствие
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: Hello, World!
+
+  /health:
+    get:
+      tags: [System]
+      summary: Проверка работоспособности
+      responses:
+        '200':
+          description: Сервис жив
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /api/v1/products:
+    get:
+      tags: [Products]
+      summary: Получить список продуктов
+      responses:
+        '200':
+          description: Массив продуктов
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Product'
+    post:
+      tags: [Products]
+      summary: Создать продукт
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductInput'
+            example:
+              name: Хлеб
+              description: Белый
+              price: 50
+              stock: 10
+      responses:
+        '201':
+          description: Продукт создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          description: Отсутствует обязательное поле
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/products/{product_id}:
+    get:
+      tags: [Products]
+      summary: Получить продукт по id
+      parameters:
+        - name: product_id
+          in: path
+          required: true
+          description: Идентификатор продукта
+          schema:
+            type: integer
+            example: 1
+      responses:
+        '200':
+          description: Продукт найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '404':
+          description: Продукт не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/sale:
+    post:
+      tags: [Sale]
+      summary: Учесть продажу товара
+      description: |
+        Уменьшает `stock` продукта на указанное количество.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaleInput'
+            example:
+              id: 1
+              stock: 3
+      responses:
+        '200':
+          description: Продажа учтена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaleResult'
+        '400':
+          description: Нет обязательного поля
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Продукт не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  schemas:
+    ProductInput:
+      type: object
+      required: [name, description, price, stock]
+      properties:
+        name:
+          type: string
+          example: Хлеб
+        description:
+          type: string
+          example: Белый
+        price:
+          type: integer
+          example: 50
+        stock:
+          type: integer
+          example: 10
+
+    Product:
+      allOf:
+        - $ref: '#/components/schemas/ProductInput'
+        - type: object
+          properties:
+            id:
+              type: integer
+              example: 1
+
+    SaleInput:
+      type: object
+      required: [id, stock]
+      properties:
+        id:
+          type: integer
+          description: Идентификатор продукта
+          example: 1
+        stock:
+          type: integer
+          description: Сколько единиц продано (будет вычтено из остатка)
+          example: 3
+
+    SaleResult:
+      type: object
+      properties:
+        mes:
+          type: string
+          example: Продажа товара учтена
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: Нет обязательного поля

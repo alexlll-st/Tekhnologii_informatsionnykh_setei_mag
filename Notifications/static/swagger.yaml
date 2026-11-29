@@ -1,0 +1,138 @@
+openapi: 3.0.3
+info:
+  title: Мой Flask API — сервис событий
+  description: |
+    API для учёта событий по заказам.
+
+    **Важно:** страница `/docs` ищет файл по пути `static/swagger.yaml`
+    относительно корня проекта.
+  version: "1.0.0"
+
+servers:
+  - url: http://127.0.0.1:5002
+    description: Локальный сервер разработки
+
+tags:
+  - name: System
+    description: Служебные эндпоинты
+  - name: Notifications
+    description: События по заказам
+  - name: Internal
+    description: Внутренние эндпоинты (для других сервисов)
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Проверка работоспособности
+      responses:
+        '200':
+          description: Сервис жив
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mes:
+                    type: string
+                    example: ok
+
+  /api/v1/notifications/{order_id}:
+    get:
+      tags: [Notifications]
+      summary: Получить все события по заказу
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          description: Идентификатор заказа
+          schema:
+            type: integer
+            example: 1
+      responses:
+        '200':
+          description: Список событий (может быть пустым)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Event'
+        '400':
+          description: Некорректный order_id (например, не число)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /internal/v1/notifications/order-created:
+    post:
+      tags: [Internal]
+      summary: Зарегистрировать событие создания заказа
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventInput'
+            example:
+              event_type: order_created
+              order_id: 1
+              customer_id: 10
+              created_at: "2026-11-29T20:55:00"
+      responses:
+        '201':
+          description: Событие добавлено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedResult'
+        '400':
+          description: Отсутствует обязательное поле
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  schemas:
+    EventInput:
+      type: object
+      required: [event_type, order_id, customer_id, created_at]
+      properties:
+        event_type:
+          type: string
+          example: order_created
+        order_id:
+          type: integer
+          example: 1
+        customer_id:
+          type: integer
+          example: 10
+        created_at:
+          type: string
+          description: Дата/время события (ISO 8601)
+          example: "2026-11-29T20:55:00"
+
+    Event:
+      allOf:
+        - $ref: '#/components/schemas/EventInput'
+        - type: object
+          properties:
+            id:
+              type: integer
+              example: 1
+
+    CreatedResult:
+      type: object
+      properties:
+        mes:
+          type: string
+          example: Событие добавлено
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: Нет обязательного поля
