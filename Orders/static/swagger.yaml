@@ -2,12 +2,18 @@ openapi: 3.0.3
 info:
   title: Мой Flask API — сервис заказов
   description: |
-    Оформление и просмотр заказов.
+    Оформление и просмотр заказов, а также изменение статуса заказа
+    (принятие / отклонение) с отправкой события в сервис уведомлений.
 
     Сервис при создании заказа обращается к двум другим:
     - **каталог** (`http://127.0.0.1:5001`) — получить продукт, списать остаток;
-    - **уведомления** (`http://127.0.0.1:5002`) — создать событие по заказу.
-  version: "1.0.0"
+    - **уведомления** (`http://127.0.0.1:5002`) — создать событие по заказу
+      (`POST /internal/v1/notifications/notifications-created`).
+
+    **Важно:** перед использованием страницы `/docs` убедитесь, что:
+    - у вас создана папка `static/` рядом с `main.py`;
+    - в ней лежит этот файл (`swagger.yaml`).
+  version: "1.3.0"
 
 servers:
   - url: http://127.0.0.1:5000
@@ -18,6 +24,8 @@ tags:
     description: Служебные эндпоинты
   - name: Orders
     description: Работа с заказами
+  - name: OrderStatus
+    description: Изменение статуса заказа (принятие / отклонение)
   - name: Products
     description: Позиции в локальной БД сервиса заказов
 
@@ -32,11 +40,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  mes:
-                    type: string
-                    example: ok
+                $ref: '#/components/schemas/Mes'
 
   /api/v1/orders:
     get:
@@ -55,8 +59,16 @@ paths:
       tags: [Orders]
       summary: Оформить заказ
       description: |
-        Проверяет остатки в каталоге, создаёт заказ, сохраняет снимки позиций,
-        списывает остатки в каталоге и отправляет событие в сервис уведомлений.
+        Проверяет остатки в каталоге, создаёт заказ, сохраняет снимки позиций
+        в локальной таблице `product`, списывает остатки в каталоге и
+        отправляет **одно** событие (`event_type = "order"`) в сервис
+        уведомлений.
+
+        **Особенности реализации:**
+        - при отсутствии `customer_id` или `items` — `KeyError` → `500`;
+        - если каталог вернул `{"error": ...}` вместо продукта — `KeyError` → `500`;
+        - при недоступности каталога/уведомлений — `500` (исключение не перехватывается);
+        - заказ создаётся со статусом `confirmed`.
       requestBody:
         required: true
         content:
@@ -75,26 +87,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedOrder'
-        '400':
-          description: Некорректные входные данные
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Продукт не найден в каталоге
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '409':
           description: Недостаточно товара на складе
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '502':
-          description: Сервис каталога/уведомлений недоступен
           content:
             application/json:
               schema:
@@ -104,29 +98,160 @@ paths:
     get:
       tags: [Orders]
       summary: Получить заказ по id
-      description: |
-        **Заглушка:** сейчас возвращает `{"mes": "ok"}` независимо от id.
-        Требует доработки — см. замечания в конце.
       parameters:
-        - name: order_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            example: 1
+        - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
-          description: Заглушка
+          description: Заказ найден
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StubOk'
+                $ref: '#/components/schemas/Order'
         '404':
           description: Заказ не найден
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+    put:
+      tags: [Orders]
+      summary: Изменить заказ
+      description: |
+        Частичное обновление: меняются только переданные поля
+        (`status`, `customer_id`). Поле `price` не меняется — оно
+        рассчитывается при создании заказа.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderUpdate'
+            example:
+              status: confirmed
+      responses:
+        '200':
+          description: Заказ обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: Недопустимый статус
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/orders/{order_id}/accept:
+    post:
+      tags: [OrderStatus]
+      summary: Принять заказ
+      description: |
+        Ставит заказу статус `confirmed` и отправляет событие
+        `event_type = "order_accepted"` в сервис уведомлений
+        (`POST http://127.0.0.1:5002/internal/v1/notifications/notifications-created`).
+
+        Если заказ уже отклонён (`rejected`) — возвращается `409`.
+        Если сервис уведомлений недоступен — заказ всё равно сохраняет
+        новый статус, а в ответ добавляется поле `warning`.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Заказ принят
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderWithWarning'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Отклонённый заказ нельзя принять
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/orders/{order_id}/reject:
+    post:
+      tags: [OrderStatus]
+      summary: Отклонить заказ
+      description: |
+        Ставит заказу статус `rejected` и отправляет событие
+        `event_type = "order_rejected"` в сервис уведомлений
+        (`POST http://127.0.0.1:5002/internal/v1/notifications/notifications-created`).
+
+        Если сервис уведомлений недоступен — заказ всё равно сохраняет
+        новый статус, а в ответ добавляется поле `warning`.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Заказ отклонён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderWithWarning'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/delete_orders/{order_id}:
+    delete:
+      tags: [Orders]
+      summary: Удалить заказ
+      description: |
+        Удаляет заказ и связанные с ним снимки позиций
+        (`Product` с `id_order = order_id`).
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Заказ удалён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mes'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/orders_customer/{customer_id}:
+    get:
+      tags: [Orders]
+      summary: Заказы клиента
+      description: |
+        Возвращает все заказы указанного клиента.
+        Если заказов нет — возвращается пустой массив.
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      responses:
+        '200':
+          description: Массив заказов клиента (возможно пустой)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
 
   /api/v1/products:
     get:
@@ -150,12 +275,7 @@ paths:
       tags: [Products]
       summary: Позиции конкретного заказа
       parameters:
-        - name: order_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            example: 1
+        - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
           description: Массив позиций заказа (возможно пустой)
@@ -166,29 +286,23 @@ paths:
                 items:
                   $ref: '#/components/schemas/Product'
 
-  /api/v1/orders_customer/{customer_id}:
-    get:
-      tags: [Orders]
-      summary: Заказы клиента
-      description: |
-        **Заглушка:** сейчас возвращает `{"mes": "ok"}` независимо от customer_id.
-        Требует доработки — см. замечания в конце.
-      parameters:
-        - name: customer_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            example: 10
-      responses:
-        '200':
-          description: Заглушка
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StubOk'
-
 components:
+  parameters:
+    OrderId:
+      name: order_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        example: 1
+    CustomerId:
+      name: customer_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        example: 10
+
   schemas:
     OrderItemInput:
       type: object
@@ -215,6 +329,20 @@ components:
           items:
             $ref: '#/components/schemas/OrderItemInput'
 
+    OrderUpdate:
+      type: object
+      description: |
+        Частичное обновление заказа. Передавать можно одно поле или оба.
+        Поле `price` изменить нельзя — оно рассчитывается при создании.
+      properties:
+        status:
+          type: string
+          enum: [created, confirmed, rejected]
+          example: confirmed
+        customer_id:
+          type: integer
+          example: 10
+
     CreatedOrder:
       type: object
       properties:
@@ -237,10 +365,23 @@ components:
           example: 100
         status:
           type: string
+          enum: [created, confirmed, rejected]
           example: confirmed
         customer_id:
           type: integer
           example: 10
+
+    OrderWithWarning:
+      allOf:
+        - $ref: '#/components/schemas/Order'
+        - type: object
+          properties:
+            warning:
+              type: string
+              description: |
+                Присутствует, только если не удалось отправить событие
+                в сервис уведомлений. Статус заказа при этом уже изменён.
+              example: "Событие не отправлено: Connection refused"
 
     Product:
       type: object
@@ -250,6 +391,7 @@ components:
           example: 1
         id_order:
           type: integer
+          description: Идентификатор заказа, к которому относится снимок
           example: 1
         name:
           type: string
@@ -265,7 +407,7 @@ components:
           description: Сколько единиц этого товара в заказе
           example: 2
 
-    StubOk:
+    Mes:
       type: object
       properties:
         mes:
@@ -277,4 +419,4 @@ components:
       properties:
         error:
           type: string
-          example: Нет обязательного поля
+          example: Заказ не найден

@@ -25,7 +25,7 @@ db.init_app(app)
 @app.get('/health')
 def hello():
     return jsonify({"mes": "ok"})
-@app.get("/api/v1/notifications/<int:order_id>")
+@app.get("/api/v1/notifications_order_id/<int:order_id>")
 def notifications(order_id):
     events = Event.query.filter_by(order_id=order_id).all()
     return jsonify([{
@@ -35,7 +35,20 @@ def notifications(order_id):
         "customer_id":event.customer_id,
         "created_at":event.created_at
     } for event in events])
-@app.post("/internal/v1/notifications/order-created")
+
+@app.get("/api/v1/notifications_event_id/<int:event_id>")
+def get_notification(event_id):
+    event = db.session.get(Event, event_id)
+    if event is None:
+        return jsonify({"error": "Событие не найдено"}), 404
+    return jsonify({
+        "id": event.id,
+        "event_type": event.event_type,
+        "order_id": event.order_id,
+        "customer_id": event.customer_id,
+        "created_at": event.created_at.isoformat(),
+    }), 200
+@app.post("/internal/v1/notifications/notifications_created")
 def created():
     data = request.get_json()
     if "event_type" not in data or "order_id" not in data or "customer_id" not in data or "created_at" not in data:
@@ -51,7 +64,29 @@ def created():
     db.session.commit()
     return jsonify({"mes":"Событие добавлено"}),201
 
-
+@app.get("/api/v1/notifications_customer_id/<int:customer_id>")
+def notifications_by_customer(customer_id):
+    events = (Event.query
+              .filter_by(customer_id=customer_id)
+              .order_by(Event.created_at.desc())
+              .all())
+    return jsonify([{
+        "id":e.id,
+        "event_type":e.event_type,
+        "order_id":e.order_id,
+        "customer_id":e.customer_id,
+        "created_at":e.created_at
+    } for e in events]), 200
+@app.get("/api/v1/notifications")
+def get_all_notifications():
+    events = Event.query.order_by(Event.created_at.desc()).all()
+    return jsonify([{
+        "id": e.id,
+        "event_type": e.event_type,
+        "order_id": e.order_id,
+        "customer_id": e.customer_id,
+        "created_at": e.created_at,
+    } for e in events]), 200
 if __name__ == '__main__':
     with app.app_context():
         db.create_all()

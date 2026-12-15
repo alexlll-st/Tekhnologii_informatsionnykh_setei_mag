@@ -1,4 +1,5 @@
 # This is a sample Python script.
+ALLOWED_STATUSES = ("created", "confirmed", "rejected")
 from flask import Flask, request, jsonify
 import datetime
 from extension import db
@@ -52,7 +53,7 @@ def PostOrders():
         total_price += price * quantity
     new_order = Order(
         price = total_price,
-        status = "confirmed",
+        status = "created",
         customer_id = cus
     )
     db.session.add(new_order)
@@ -71,12 +72,11 @@ def PostOrders():
             stock = quantity
         )
         db.session.add(new_product)
-        db.session.commit()
         payload = {'id': product_id, 'stock': quantity}
         response = requests.post('http://127.0.0.1:5001/api/v1/sale', json=payload)
-
-        payload = {'event_type': "order", 'order_id': order_id, "customer_id":cus,"created_at":datetime.datetime.now().isoformat()}
-        response = requests.post('http://127.0.0.1:5002/internal/v1/notifications/order-created', json=payload)
+    payload = {'event_type': "order", 'order_id': order_id, "customer_id":cus,"created_at":datetime.datetime.now().isoformat()}
+    response = requests.post('http://127.0.0.1:5002/internal/v1/notifications/notifications_created', json=payload)
+    db.session.commit()
     return jsonify({"id": order_id, "total_price": total_price}), 201
 
 @app.get('/api/v1/products')
@@ -118,12 +118,142 @@ def product_order_id(order_id):
         for p in data
     ])
 @app.get('/api/v1/orders/<int:order_id>')
-def get_order_id():
-    return jsonify({"mes":"ok"})
+def get_order_id(order_id):
+    order = db.session.get(Order, order_id)
+    if order is None:
+        return jsonify({"error": "Заказ не найден"}), 404
+    return jsonify({
+        "id": order.id, "price": order.price,
+        "status": order.status, "customer_id": order.customer_id,
+    }), 200
 
 @app.get('/api/v1/orders_customer/<int:customer_id>')
-def get_customer_id():
-    return jsonify({"mes":"ok"})
+def get_customer_id(customer_id):
+    data = db.session.query(Order).filter_by(customer_id=customer_id).all()
+    return jsonify([
+        {
+            "id": p.id,
+            "price": p.price,
+            "status": p.status,
+            "customer_id": p.customer_id,
+        }
+        for p in data
+    ]), 200
+
+
+@app.delete('/api/v1/delete_orders/<int:order_id>')
+def delete_order(order_id):
+    order = db.session.get(Order, order_id)
+    if order is None:
+        return jsonify({"error": "Заказ не найден"}), 404
+
+    db.session.query(Product).filter_by(id_order=order_id).delete()
+    db.session.delete(order)
+    db.session.commit()
+    return jsonify({"mes": "ok"}), 200
+
+@app.put('/api/v1/orders/<int:order_id>')
+def put_order(order_id):
+    data = request.get_json(silent=True) or {}
+    order = db.session.get(Order, order_id)
+    if order is None:
+        return jsonify({"error": "Заказ не найден"}), 404
+
+    if "status" in data:
+        if data["status"] not in ALLOWED_STATUSES:
+            return jsonify({
+                "error": f"Недопустимый статус: {data['status']}. "
+                         f"Разрешены: {', '.join(ALLOWED_STATUSES)}"
+            }), 400
+        order.status = data["status"]
+
+    if "customer_id" in data:
+        order.customer_id = data["customer_id"]
+
+    db.session.commit()
+    return jsonify({
+        "id": order.id,
+        "price": order.price,
+        "status": order.status,
+        "customer_id": order.customer_id,
+    }), 200
+@app.post('/api/v1/orders/<int:order_id>/accept')
+def accept_order(order_id):
+    order = db.session.get(Order, order_id)
+    if order is None:
+        return jsonify({"error": "Заказ не найден"}), 404
+
+    if order.status == "rejected":
+        return jsonify({"error": "Отклонённый заказ нельзя принять"}), 409
+
+    order.status = "confirmed"
+    db.session.commit()
+
+    payload = {
+        "event_type": "order_accepted",
+        "order_id": order.id,
+        "customer_id": order.customer_id,
+        "created_at": datetime.datetime.now().isoformat(),
+    }
+    try:
+        requests.post(
+            'http://127.0.0.1:5002/internal/v1/notifications/notifications_created',
+            json=payload,
+            timeout=5,
+        )
+    except requests.RequestException as e:
+        return jsonify({
+            "id": order.id,
+            "price": order.price,
+            "status": order.status,
+            "customer_id": order.customer_id,
+            "warning": f"Событие не отправлено: {e}",
+        }), 200
+
+    return jsonify({
+        "id": order.id,
+        "price": order.price,
+        "status": order.status,
+        "customer_id": order.customer_id,
+    }), 200
+
+
+@app.post('/api/v1/orders/<int:order_id>/reject')
+def reject_order(order_id):
+    order = db.session.get(Order, order_id)
+    if order is None:
+        return jsonify({"error": "Заказ не найден"}), 404
+
+    order.status = "rejected"
+    db.session.commit()
+
+    payload = {
+        "event_type": "order_rejected",
+        "order_id": order.id,
+        "customer_id": order.customer_id,
+        "created_at": datetime.datetime.now().isoformat(),
+    }
+    try:
+        requests.post(
+            'http://127.0.0.1:5002/internal/v1/notifications/notifications_created',
+            json=payload,
+            timeout=5,
+        )
+    except requests.RequestException as e:
+        return jsonify({
+            "id": order.id,
+            "price": order.price,
+            "status": order.status,
+            "customer_id": order.customer_id,
+            "warning": f"Событие не отправлено: {e}",
+        }), 200
+
+    return jsonify({
+        "id": order.id,
+        "price": order.price,
+        "status": order.status,
+        "customer_id": order.customer_id,
+    }), 200
 
 if __name__ == '__main__':
     with app.app_context():

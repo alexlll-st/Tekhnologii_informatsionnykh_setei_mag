@@ -1,13 +1,16 @@
 openapi: 3.0.3
 info:
-  title: Мой Flask API
+  title: Мой Flask API — сервис каталога
   description: |
-    API для управления продуктами.
+    API для управления продуктами и учёта продаж.
 
     **Важно:** перед использованием страницы `/docs` убедитесь, что:
     - у вас создана папка `static/` рядом с `main.py`;
-    - в ней лежит этот файл (`swagger.yaml`);
-  version: "1.0.0"
+    - в ней лежит этот файл (`swagger.yaml`).
+
+    **Замечания по коду:** часть эндпоинтов возвращает `200 OK`
+    с телом-ошибкой вместо `404`/`409` — см. описание ответов.
+  version: "1.2.0"
 
 servers:
   - url: http://127.0.0.1:5001
@@ -19,7 +22,7 @@ tags:
   - name: Products
     description: Работа с продуктами
   - name: Sale
-    description: Учёт продаж
+    description: Учёт продаж и проверка остатков
 
 paths:
   /:
@@ -47,7 +50,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  status:
+                  mes:
                     type: string
                     example: ok
 
@@ -67,6 +70,9 @@ paths:
     post:
       tags: [Products]
       summary: Создать продукт
+      description: |
+        Создаёт продукт в локальной БД.
+        В ответе возвращается **тело запроса** (без `id`).
       requestBody:
         required: true
         content:
@@ -80,11 +86,11 @@ paths:
               stock: 10
       responses:
         '201':
-          description: Продукт создан
+          description: Продукт создан. Возвращается тело запроса (без `id`).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Product'
+                $ref: '#/components/schemas/ProductInput'
         '400':
           description: Отсутствует обязательное поле
           content:
@@ -97,20 +103,73 @@ paths:
       tags: [Products]
       summary: Получить продукт по id
       parameters:
-        - name: product_id
-          in: path
-          required: true
-          description: Идентификатор продукта
-          schema:
-            type: integer
-            example: 1
+        - $ref: '#/components/parameters/ProductId'
       responses:
         '200':
-          description: Продукт найден
+          description: |
+            Продукт найден **или** не найден. В обоих случаях код 200;
+            отличие — в теле ответа (см. `oneOf`). При отсутствии
+            возвращается `{"error": "Продукт не найден"}`.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Product'
+                oneOf:
+                  - $ref: '#/components/schemas/Product'
+                  - $ref: '#/components/schemas/Error'
+
+  /api/v1/put_products/{product_id}:
+    put:
+      tags: [Products]
+      summary: Обновить продукт по id
+      description: |
+        Полностью заменяет поля продукта. В ответе возвращается
+        **тело запроса** (без `id`).
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductInput'
+            example:
+              name: Хлеб
+              description: Чёрный
+              price: 60
+              stock: 8
+      responses:
+        '200':
+          description: Продукт обновлён. Возвращается тело запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductInput'
+        '400':
+          description: Нет обязательного поля
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Товар не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/products_delete/{product_id}:
+    delete:
+      tags: [Products]
+      summary: Удалить продукт по id
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: Продукт удалён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mes'
         '404':
           description: Продукт не найден
           content:
@@ -124,6 +183,8 @@ paths:
       summary: Учесть продажу товара
       description: |
         Уменьшает `stock` продукта на указанное количество.
+        **Все ветки «найдено/не найдено/недостаточно» возвращают 200** —
+        успех/ошибка различаются по `mes`.
       requestBody:
         required: true
         content:
@@ -135,25 +196,67 @@ paths:
               stock: 3
       responses:
         '200':
-          description: Продажа учтена
+          description: |
+            Результат операции. Возможные значения `mes`:
+            - `Продажа товара учтена`
+            - `Продукт не найден`
+            - `Продукта недостаточно на складе`
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SaleResult'
+                $ref: '#/components/schemas/Mes'
         '400':
-          description: Нет обязательного поля
+          description: Нет обязательного поля (`id` или `stock`)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '404':
-          description: Продукт не найден
+
+  /api/v1/check:
+    post:
+      tags: [Sale]
+      summary: Проверить возможность продажи
+      description: |
+        Проверяет наличие продукта и достаточность остатка,
+        не изменяя БД. Все ветки возвращают 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaleInput'
+            example:
+              id: 1
+              stock: 3
+      responses:
+        '200':
+          description: |
+            Результат проверки. Возможные значения `mes`:
+            - `ок`
+            - `Продукт не найден`
+            - `Продукта недостаточно на складе`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mes'
+        '400':
+          description: Нет обязательного поля (`id` или `stock`)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
 
 components:
+  parameters:
+    ProductId:
+      name: product_id
+      in: path
+      required: true
+      description: Идентификатор продукта
+      schema:
+        type: integer
+        example: 1
+
   schemas:
     ProductInput:
       type: object
@@ -191,15 +294,15 @@ components:
           example: 1
         stock:
           type: integer
-          description: Сколько единиц продано (будет вычтено из остатка)
+          description: Сколько единиц (продано / проверить)
           example: 3
 
-    SaleResult:
+    Mes:
       type: object
       properties:
         mes:
           type: string
-          example: Продажа товара учтена
+          example: ok
 
     Error:
       type: object
